@@ -5,8 +5,7 @@ import { makeClient } from './hstora.js';
 import { parseAccounts, extractDeliveryText } from './parser.js';
 import { notifyRestock, notifyBuy, notifyAccount, notifyError } from './webhook.js';
 
-const KEY    = process.env.HSTORA_KEY;
-const SECRET = process.env.HSTORA_SECRET;
+const TOKEN = process.env.HSTORA_TOKEN;
 const PRODUCT_IDS = (process.env.HSTORA_PRODUCT_IDS || '2808').split(',').map(s => s.trim()).filter(Boolean);
 const POLL_MS   = Number(process.env.HSTORA_POLL_MS || 15_000);
 const MAX_PRICE = Number(process.env.HSTORA_MAX_PRICE || 3);
@@ -17,7 +16,7 @@ const DRY_RUN   = process.env.HSTORA_DRY_RUN === '1';
 const STATE_FILE = './state.json';
 const COOLDOWN_MS = 3 * 60_000;
 
-const hs = makeClient({ key: KEY, secret: SECRET });
+const hs = makeClient({ token: TOKEN });
 
 const lastStock = new Map();
 const inflight  = new Set();
@@ -67,7 +66,7 @@ async function handleOrderDelivery(snap, orderId) {
       index: i + 1,
       total: accounts.length,
     });
-    await new Promise(r => setTimeout(r, 400)); // rate limit避け
+    await new Promise(r => setTimeout(r, 400));
   }
 }
 
@@ -93,7 +92,6 @@ async function buyFlow(snap) {
 
   await notifyRestock(snap, { note: `buying ×${qty}  ($${(snap.price * qty).toFixed(2)})` });
 
-  // external_order_id: 重複発射保険 + 後からlookup可能に
   const externalId = `sniper-${snap.id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 
   if (DRY_RUN) {
@@ -124,7 +122,6 @@ async function buyFlow(snap) {
     orderId, status,
   });
 
-  // 納品テキスト取得。少し待つAPIが多いので軽くバックオフ
   for (const wait of [1000, 2000, 4000, 8000]) {
     await new Promise(r => setTimeout(r, wait));
     try {
@@ -162,8 +159,8 @@ async function pollOnce() {
 }
 
 async function main() {
-  if (!KEY || !SECRET || !PRODUCT_IDS.length || !process.env.DISCORD_WEBHOOK) {
-    console.error('missing env: HSTORA_KEY / HSTORA_SECRET / HSTORA_PRODUCT_IDS / DISCORD_WEBHOOK');
+  if (!TOKEN || !PRODUCT_IDS.length || !process.env.DISCORD_WEBHOOK) {
+    console.error('missing env: HSTORA_TOKEN / HSTORA_PRODUCT_IDS / DISCORD_WEBHOOK');
     process.exit(1);
   }
   await loadState();
