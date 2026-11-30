@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { makeClient } from './hstora.js';
 import { parseAccounts, extractDeliveryText } from './parser.js';
@@ -76,9 +77,10 @@ async function buyFlow(snap) {
     return;
   }
 
-  let balance;
-  try { balance = await hs.wallet(); }
-  catch (e) { await notifyError('wallet fetch failed', e.message); return; }
+  let wallet;
+  try { wallet = await hs.balance(); }
+  catch (e) { await notifyError('balance fetch failed', e.message); return; }
+  const balance = wallet.balance;
 
   const spendable  = Math.max(0, balance - RESERVE);
   const affordable = Math.floor(spendable / snap.price);
@@ -90,6 +92,9 @@ async function buyFlow(snap) {
   }
 
   await notifyRestock(snap, { note: `buying ×${qty}  ($${(snap.price * qty).toFixed(2)})` });
+
+  // external_order_id: 重複発射保険 + 後からlookup可能に
+  const externalId = `sniper-${snap.id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 
   if (DRY_RUN) {
     await notifyBuy({
@@ -104,8 +109,8 @@ async function buyFlow(snap) {
   }
 
   let order;
-  try { order = await hs.createOrder(snap.id, qty); }
-  catch (e) { await notifyError('order create failed', `qty=${qty}\n${e.message}`); return; }
+  try { order = await hs.createOrder(snap.id, qty, externalId); }
+  catch (e) { await notifyError('order create failed', `qty=${qty}\next=${externalId}\n${e.message}`); return; }
 
   const orderId = order?.id ?? order?.order_id ?? '?';
   const status  = order?.status ?? order?.state ?? 'created';
@@ -150,7 +155,7 @@ async function pollOnce() {
     } catch (e) {
       console.error(`[poll ${id}]`, e.status, e.message);
       if (e.status === 401 || e.status === 403) {
-        await notifyError('auth failed', 'HStora署名が通ってない。OpenAPI JSONで署名仕様確認');
+        await notifyError('auth failed', `${e.message}`);
       }
     }
   }
