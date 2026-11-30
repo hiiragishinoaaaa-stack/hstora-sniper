@@ -1,6 +1,12 @@
 const BASE_HOST = 'https://hstora.com';
 const PREFIX    = '/api/v1';
 
+// HStoraは全部 {success: true, data: {...}} でラップするので剥がす
+function unwrap(json) {
+  if (json && typeof json === 'object' && 'data' in json && 'success' in json) return json.data;
+  return json;
+}
+
 export function makeClient({ token }) {
   console.log('[hstora] TOKEN prefix:', token ? `${token.slice(0,7)}...(${token.length} chars)` : '!!! EMPTY !!!');
 
@@ -32,7 +38,7 @@ export function makeClient({ token }) {
       err.status = res.status; err.body = json;
       throw err;
     }
-    return json;
+    return unwrap(json);
   }
 
   return {
@@ -41,7 +47,6 @@ export function makeClient({ token }) {
       return {
         id,
         raw: p,
-        // HStora実キー名は stock_available、fallbackも残す
         stock: Number(p?.stock_available ?? p?.stock ?? p?.quantity ?? p?.available ?? p?.inventory ?? 0) || 0,
         name:  p?.name ?? p?.title ?? id,
         price: Number(p?.price ?? p?.unit_price ?? 0),
