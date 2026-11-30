@@ -12,6 +12,7 @@ const MAX_PRICE = Number(process.env.HSTORA_MAX_PRICE || 3);
 const MAX_QTY   = Number(process.env.HSTORA_MAX_QTY || 9999);
 const RESERVE   = Number(process.env.HSTORA_RESERVE || 0);
 const DRY_RUN   = process.env.HSTORA_DRY_RUN === '1';
+const VERBOSE   = process.env.HSTORA_VERBOSE !== '0'; // default on
 
 const STATE_FILE = './state.json';
 const COOLDOWN_MS = 3 * 60_000;
@@ -21,6 +22,7 @@ const hs = makeClient({ token: TOKEN });
 const lastStock = new Map();
 const inflight  = new Set();
 const boughtAt  = new Map();
+let rawLogged   = false;
 
 async function loadState() {
   try {
@@ -47,9 +49,17 @@ async function handleOrderDelivery(snap, orderId) {
     return;
   }
 
+  // 初回だけ raw order 構造ダンプ
+  if (!rawLogged) {
+    rawLogged = true;
+    console.log('===== ORDER RAW DUMP =====');
+    console.log(JSON.stringify(order, null, 2).slice(0, 4000));
+    console.log('===== END ORDER DUMP =====');
+  }
+
   const raw = extractDeliveryText(order);
   if (!raw) {
-    await notifyError('delivery empty', `order ${orderId} の納品テキストが見つからない。/orders/${orderId} のレスポンス構造を確認して extractDeliveryText を調整`);
+    await notifyError('delivery empty', `order ${orderId} の納品テキストが見つからない。/orders/${orderId} の実レスポンス構造を調整必要`);
     return;
   }
 
@@ -139,6 +149,18 @@ async function pollOnce() {
       const now  = await hs.getProduct(id);
       const prev = lastStock.get(id);
       lastStock.set(id, now.stock);
+
+      // VERBOSE: 毎回ポーリング結果出す
+      if (VERBOSE) {
+        console.log(`[poll ${id}] stock=${now.stock} (prev=${prev ?? 'none'}) price=$${now.price} name="${now.name}"`);
+        // 初回だけ生レスポンス全部出す、在庫キー名特定用
+        if (!now._rawLogged) {
+          now._rawLogged = true;
+          console.log(`[poll ${id}] RAW RESPONSE:`);
+          console.log(JSON.stringify(now.raw, null, 2).slice(0, 3000));
+        }
+      }
+
       await saveState();
 
       if (prev === undefined) continue;
@@ -164,7 +186,7 @@ async function main() {
     process.exit(1);
   }
   await loadState();
-  console.log(`hstora-sniper up — products=${PRODUCT_IDS.join(',')} max=$${MAX_PRICE} poll=${POLL_MS}ms dry=${DRY_RUN}`);
+  console.log(`hstora-sniper up — products=${PRODUCT_IDS.join(',')} max=$${MAX_PRICE} poll=${POLL_MS}ms dry=${DRY_RUN} verbose=${VERBOSE}`);
   await pollOnce().catch(() => {});
   setInterval(() => { pollOnce().catch(() => {}); }, POLL_MS);
 }
