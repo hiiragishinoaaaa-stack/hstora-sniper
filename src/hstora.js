@@ -41,7 +41,8 @@ export function makeClient({ token }) {
       return {
         id,
         raw: p,
-        stock: Number(p?.stock ?? p?.quantity ?? p?.available ?? p?.inventory ?? 0) || 0,
+        // HStora実キー名は stock_available、fallbackも残す
+        stock: Number(p?.stock_available ?? p?.stock ?? p?.quantity ?? p?.available ?? p?.inventory ?? 0) || 0,
         name:  p?.name ?? p?.title ?? id,
         price: Number(p?.price ?? p?.unit_price ?? 0),
       };
