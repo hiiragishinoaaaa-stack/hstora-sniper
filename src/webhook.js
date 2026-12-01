@@ -15,23 +15,52 @@ async function post(payload) {
 
 function codeField(label, value) {
   if (!value) return null;
-  // 三重バッククォートで囲むとDiscordモバイルで長押しコピーが1タップ
   return { name: label, value: `\`\`\`\n${value}\n\`\`\``, inline: false };
 }
 
 export async function notifyRestock(snap, extra = {}) {
   await post({
-    content: `🔥 **restock** — ${snap.name}  $${snap.price}  stock ${snap.stock}`,
+    content: `${MENT ? MENT + ' ' : ''}🔥 **restock** — ${snap.name}  $${snap.price}  stock ${snap.stock}`,
     embeds: [{
       color: 0xff6a00,
+      url: `https://hstora.com/en/product/${snap.id}`,
+      title: snap.name,
       fields: [
-        { name: 'product', value: snap.name, inline: true },
         { name: 'price',   value: `$${snap.price}`, inline: true },
         { name: 'stock',   value: String(snap.stock), inline: true },
+        { name: 'id',      value: String(snap.id), inline: true },
         ...(extra.note ? [{ name: 'note', value: extra.note, inline: false }] : []),
       ],
       timestamp: new Date().toISOString(),
     }],
+  });
+}
+
+export async function notifyPriceChange(snap, prevPrice) {
+  const diff = snap.price - prevPrice;
+  const arrow = diff > 0 ? '🔺' : '🔻';
+  const color = diff > 0 ? 0xef4444 : 0x22c55e;
+  await post({
+    content: `${arrow} **price** — ${snap.name}  $${prevPrice} → $${snap.price}`,
+    embeds: [{
+      color,
+      url: `https://hstora.com/en/product/${snap.id}`,
+      title: snap.name,
+      fields: [
+        { name: 'before', value: `$${prevPrice}`, inline: true },
+        { name: 'now',    value: `$${snap.price}`, inline: true },
+        { name: 'diff',   value: `${diff > 0 ? '+' : ''}$${diff.toFixed(2)}`, inline: true },
+        { name: 'stock',  value: String(snap.stock), inline: true },
+      ],
+      timestamp: new Date().toISOString(),
+    }],
+  });
+}
+
+export async function notifyStockDrop(snap, prevStock) {
+  // 誰かに買われて在庫減った時の軽い通知
+  await post({
+    content: `📉 **stock** — ${snap.name}  ${prevStock} → ${snap.stock}  ($${snap.price})`,
   });
 }
 

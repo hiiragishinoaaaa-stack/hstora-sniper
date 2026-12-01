@@ -3,16 +3,21 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { makeClient } from './hstora.js';
 import { parseAccounts, extractDeliveryText } from './parser.js';
-import { notifyRestock, notifyBuy, notifyAccount, notifyError } from './webhook.js';
+import {
+  notifyRestock, notifyBuy, notifyAccount, notifyError,
+  notifyPriceChange, notifyStockDrop,
+} from './webhook.js';
 
 const TOKEN = process.env.HSTORA_TOKEN;
-const PRODUCT_IDS = (process.env.HSTORA_PRODUCT_IDS || '2808').split(',').map(s => s.trim()).filter(Boolean);
+const PRODUCT_IDS = (process.env.HSTORA_PRODUCT_IDS || '2808,1202').split(',').map(s => s.trim()).filter(Boolean);
 const POLL_MS   = Number(process.env.HSTORA_POLL_MS || 15_000);
 const MAX_PRICE = Number(process.env.HSTORA_MAX_PRICE || 3);
 const MAX_QTY   = Number(process.env.HSTORA_MAX_QTY || 9999);
 const RESERVE   = Number(process.env.HSTORA_RESERVE || 0);
 const DRY_RUN   = process.env.HSTORA_DRY_RUN === '1';
-const VERBOSE   = process.env.HSTORA_VERBOSE !== '0'; // default on
+// 購入は明示的にONにしない限りやらない。初期状態は通知だけ
+const AUTO_BUY  = process.env.HSTORA_AUTO_BUY === '1';
+const VERBOSE   = process.env.HSTORA_VERBOSE === '1'; // default off now
 
 const STATE_FILE = './state.json';
 const COOLDOWN_MS = 3 * 60_000;
@@ -20,14 +25,15 @@ const COOLDOWN_MS = 3 * 60_000;
 const hs = makeClient({ token: TOKEN });
 
 const lastStock = new Map();
+const lastPrice = new Map();
 const inflight  = new Set();
 const boughtAt  = new Map();
-let rawLogged   = false;
 
 async function loadState() {
   try {
     const s = JSON.parse(await fs.readFile(STATE_FILE, 'utf8'));
     for (const [k, v] of Object.entries(s.lastStock || {})) lastStock.set(k, v);
+    for (const [k, v] of Object.entries(s.lastPrice || {})) lastPrice.set(k, v);
     for (const [k, v] of Object.entries(s.boughtAt  || {})) boughtAt.set(k, v);
   } catch {}
 }
@@ -35,6 +41,7 @@ async function saveState() {
   try {
     const s = {
       lastStock: Object.fromEntries(lastStock),
+      lastPrice: Object.fromEntries(lastPrice),
       boughtAt:  Object.fromEntries(boughtAt),
     };
     await fs.writeFile(STATE_FILE, JSON.stringify(s, null, 2));
@@ -47,14 +54,6 @@ async function handleOrderDelivery(snap, orderId) {
   catch (e) {
     await notifyError('order fetch failed', `${orderId}\n${e.message}`);
     return;
-  }
-
-  // 初回だけ raw order 構造ダンプ
-  if (!rawLogged) {
-    rawLogged = true;
-    console.log('===== ORDER RAW DUMP =====');
-    console.log(JSON.stringify(order, null, 2).slice(0, 4000));
-    console.log('===== END ORDER DUMP =====');
   }
 
   const raw = extractDeliveryText(order);
@@ -147,34 +146,46 @@ async function pollOnce() {
   for (const id of PRODUCT_IDS) {
     try {
       const now  = await hs.getProduct(id);
-      const prev = lastStock.get(id);
+      const prevStock = lastStock.get(id);
+      const prevPrice = lastPrice.get(id);
       lastStock.set(id, now.stock);
+      lastPrice.set(id, now.price);
 
-      // VERBOSE: 毎回ポーリング結果出す
       if (VERBOSE) {
-        console.log(`[poll ${id}] stock=${now.stock} (prev=${prev ?? 'none'}) price=$${now.price} name="${now.name}"`);
-        // 初回だけ生レスポンス全部出す、在庫キー名特定用
-        if (!now._rawLogged) {
-          now._rawLogged = true;
-          console.log(`[poll ${id}] RAW RESPONSE:`);
-          console.log(JSON.stringify(now.raw, null, 2).slice(0, 3000));
-        }
+        console.log(`[poll ${id}] stock=${now.stock} (prev=${prevStock ?? 'none'}) price=$${now.price} (prev=$${prevPrice ?? 'none'}) name="${now.name}"`);
       }
 
       await saveState();
 
-      if (prev === undefined) continue;
-      if (!(prev <= 0 && now.stock > 0)) continue;
-      if (inflight.has(id)) continue;
-      if ((Date.now() - (boughtAt.get(id) || 0)) < COOLDOWN_MS) continue;
+      // 価格変動通知: ベースライン設定済み & 価格変わった
+      if (prevPrice !== undefined && prevPrice !== now.price && now.price > 0) {
+        await notifyPriceChange(now, prevPrice);
+      }
 
-      inflight.add(id);
-      try { await buyFlow(now); }
-      finally { inflight.delete(id); }
+      // 在庫変動通知
+      if (prevStock !== undefined) {
+        // 0 → >0 = restock
+        if (prevStock <= 0 && now.stock > 0) {
+          await notifyRestock(now, { note: AUTO_BUY ? 'auto-buy enabled' : 'notify only (手動購入)' });
+          // AUTO_BUY=1 かつ 価格ガードpass かつ クールダウン済みなら購入
+          if (AUTO_BUY && !inflight.has(id) && (Date.now() - (boughtAt.get(id) || 0)) >= COOLDOWN_MS) {
+            inflight.add(id);
+            try { await buyFlow(now); }
+            finally { inflight.delete(id); }
+          }
+        }
+        // >0 → 減った = 誰かが買った（軽通知）
+        else if (prevStock > now.stock && now.stock >= 0) {
+          await notifyStockDrop(now, prevStock);
+        }
+      }
     } catch (e) {
       console.error(`[poll ${id}]`, e.status, e.message);
       if (e.status === 401 || e.status === 403) {
         await notifyError('auth failed', `${e.message}`);
+      }
+      if (e.status === 404) {
+        await notifyError('product not found', `product ${id} が見つからない、URLから抜いたidが正しいか確認`);
       }
     }
   }
@@ -186,7 +197,7 @@ async function main() {
     process.exit(1);
   }
   await loadState();
-  console.log(`hstora-sniper up — products=${PRODUCT_IDS.join(',')} max=$${MAX_PRICE} poll=${POLL_MS}ms dry=${DRY_RUN} verbose=${VERBOSE}`);
+  console.log(`hstora-sniper up — products=${PRODUCT_IDS.join(',')} max=$${MAX_PRICE} poll=${POLL_MS}ms auto_buy=${AUTO_BUY} dry=${DRY_RUN}`);
   await pollOnce().catch(() => {});
   setInterval(() => { pollOnce().catch(() => {}); }, POLL_MS);
 }
