@@ -18,13 +18,23 @@ function codeField(label, value) {
   return { name: label, value: `\`\`\`\n${value}\n\`\`\``, inline: false };
 }
 
+function productUrl(id) {
+  return `https://hstora.com/en/product/${id}`;
+}
+
+function buyButton(id) {
+  // Discord webhookでは本物のボタンは送れない、embed内のmarkdown linkで代用
+  return `**[🛒 商品ページで購入する  →](${productUrl(id)})**`;
+}
+
 export async function notifyRestock(snap, extra = {}) {
   await post({
     content: `${MENT ? MENT + ' ' : ''}🔥 **restock** — ${snap.name}  $${snap.price}  stock ${snap.stock}`,
     embeds: [{
       color: 0xff6a00,
-      url: `https://hstora.com/en/product/${snap.id}`,
-      title: snap.name,
+      url: productUrl(snap.id),
+      title: `🔥 ${snap.name}`,
+      description: buyButton(snap.id),
       fields: [
         { name: 'price',   value: `$${snap.price}`, inline: true },
         { name: 'stock',   value: String(snap.stock), inline: true },
@@ -44,8 +54,9 @@ export async function notifyPriceChange(snap, prevPrice) {
     content: `${arrow} **price** — ${snap.name}  $${prevPrice} → $${snap.price}`,
     embeds: [{
       color,
-      url: `https://hstora.com/en/product/${snap.id}`,
-      title: snap.name,
+      url: productUrl(snap.id),
+      title: `${arrow} ${snap.name}`,
+      description: buyButton(snap.id),
       fields: [
         { name: 'before', value: `$${prevPrice}`, inline: true },
         { name: 'now',    value: `$${snap.price}`, inline: true },
@@ -58,9 +69,20 @@ export async function notifyPriceChange(snap, prevPrice) {
 }
 
 export async function notifyStockDrop(snap, prevStock) {
-  // 誰かに買われて在庫減った時の軽い通知
   await post({
     content: `📉 **stock** — ${snap.name}  ${prevStock} → ${snap.stock}  ($${snap.price})`,
+    embeds: [{
+      color: 0x64748b,
+      url: productUrl(snap.id),
+      title: `📉 ${snap.name}`,
+      description: buyButton(snap.id),
+      fields: [
+        { name: 'before', value: String(prevStock), inline: true },
+        { name: 'now',    value: String(snap.stock), inline: true },
+        { name: 'price',  value: `$${snap.price}`, inline: true },
+      ],
+      timestamp: new Date().toISOString(),
+    }],
   });
 }
 
@@ -69,6 +91,8 @@ export async function notifyBuy({ snap, qty, spent, balanceAfter, orderId, statu
     content: `✅ **auto-bought** — ${snap.name} ×${qty}`,
     embeds: [{
       color: 0x22c55e,
+      url: productUrl(snap.id),
+      title: `✅ ${snap.name}`,
       fields: [
         { name: 'spent',    value: `$${spent.toFixed(2)}`, inline: true },
         { name: 'balance→', value: `$${balanceAfter.toFixed(2)}`, inline: true },
